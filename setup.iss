@@ -24,7 +24,7 @@ Compression=lzma
 SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=admin
-RestartIfNeededByRun=never
+RestartIfNeededByRun=no
 ChangesEnvironment=yes
 
 [Languages]
