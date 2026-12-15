@@ -36,6 +36,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Build with PyInstaller
+        shell: cmd
         run: |
           python -m PyInstaller --noconfirm --clean --windowed ^
             --name "PDC Remote Support" ^
