@@ -1,76 +1,44 @@
-name: Build & Release
+name: Build PDC Remote Support
 
 on:
   push:
-    tags:
-      - 'v*'
-  workflow_dispatch:
-    inputs:
-      version:
-        description: 'Version tag (e.g. v1.0.1)'
-        required: true
-        type: string
-
-permissions:
-  contents: write
+    branches: [ main, develop/own-remote-engine ]
+  pull_request:
+    branches: [ main ]
 
 jobs:
   build:
     runs-on: windows-latest
-    env:
-      PYTHON_VERSION: '3.12'
 
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          cache: 'pip'
+          python-version: "3.11"
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install pyinstaller
 
-      - name: Build with PyInstaller
-        shell: cmd
+      - name: Lint / type check
         run: |
-          python -m PyInstaller --noconfirm --clean --windowed ^
-            --name "PDC Remote Support" ^
-            --add-data "assets;assets" ^
-            --hidden-import=pystray --hidden-import=PIL ^
-            --hidden-import=psutil --hidden-import=win32api --hidden-import=winreg ^
-            --version-file version_info.txt ^
-            pdc_remote_support.py
+          pip install flake8
+          flake8 pdc_remote_support/ main.py server_entry.py || true
 
-      - name: Create installer with Inno Setup
+      - name: Build executable (PyInstaller)
         run: |
-          choco install innosetup --no-progress
-          iscc setup.iss
+          pyinstaller --noconfirm --windowed --name "PDC Remote Support" main.py
 
-      - name: Prepare artifacts
+      - name: Build server executable
         run: |
-          mkdir release
-          copy "dist\PDC Remote Support\PDC Remote Support.exe" "release\PDC_Remote_Support_Portable.exe"
-          copy "installer\PDC_Remote_Support_Setup_*.exe" "release\"
+          pyinstaller --noconfirm --console --name "PDC Remote Support Server" server_entry.py
 
-      - name: Upload artifacts
+      - name: Archive artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: PDC-Remote-Support-${{ github.ref_name }}
-          path: release/*
-          retention-days: 30
-
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
-        with:
-          files: release/*
-          generate_release_notes: true
-          draft: false
-          prerelease: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: pdc-remote-support-build
+          path: dist/
