@@ -1,3 +1,3 @@
 @echo off
 cd /d "%~dp0"
-start "" .venv\Scripts\python.exe server_entry.py
+start "" "dist\PDC Remote Support Server.exe"
