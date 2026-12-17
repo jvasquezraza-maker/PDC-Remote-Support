@@ -12,23 +12,14 @@ from pdc_remote_support.identity import get_or_create_machine_id
 from pdc_remote_support.network.protocol import (
     MessageType,
     ProtocolMessage,
+    make_auth_response,
     make_error,
+    make_hello_ack,
+    make_peer_list_update,
+    make_session_accept,
+    make_session_reject,
 )
 from pdc_remote_support.ui.styles import THEMES  # noqa: F401  (reserva para futuro)
-
-
-def make_auth_response(success: bool, message: str, machine_id: str = "") -> ProtocolMessage:
-    return ProtocolMessage(
-        type=MessageType.AUTH_RESPONSE,
-        payload={"success": success, "message": message, "machine_id": machine_id},
-    )
-
-
-def make_hello_ack(machine_id: str, server_public_key: str) -> ProtocolMessage:
-    return ProtocolMessage(
-        type=MessageType.HELLO_ACK,
-        payload={"machine_id": machine_id, "server_public_key": server_public_key},
-    )
 
 
 @dataclass
@@ -105,7 +96,9 @@ class RemoteSupportServer:
             machine_id = msg.payload.get("machine_id", "")
             peer.machine_id = machine_id
             self._peers[machine_id] = peer
-            await self._send(peer, make_hello_ack(machine_id, self.public_key_pem.decode("latin-1")))
+            peers = self._get_authenticated_peers()
+            await self._send(peer, make_hello_ack(machine_id, self.public_key_pem.decode("latin-1"), peers))
+            await self._broadcast_peer_list()
             print(f"[SERVER] HELLO de {machine_id}")
 
         elif msg.type == MessageType.AUTH_REQUEST:
@@ -136,6 +129,7 @@ class RemoteSupportServer:
             token = token_bytes.decode("utf-8")
             peer.authenticated = True
             await self._send(peer, make_auth_response(True, "Autenticado", peer.machine_id))
+            await self._broadcast_peer_list()
             print(f"[SERVER] Autenticado {peer.machine_id}")
         except Exception as exc:
             await self._send(peer, make_auth_response(False, f"Auth fallido: {exc}"))
@@ -190,20 +184,26 @@ class RemoteSupportServer:
         peer = self._peers.pop(peer_id, None)
         if peer and peer.machine_id:
             self._peers.pop(peer.machine_id, None)
+            await self._broadcast_peer_list()
             try:
                 peer.writer.close()
                 await peer.writer.wait_closed()
             except Exception:
                 pass
 
+    def _get_authenticated_peers(self) -> list:
+        seen = set()
+        result = []
+        for pid, p in self._peers.items():
+            mid = p.machine_id
+            if mid and p.authenticated and mid not in seen:
+                seen.add(mid)
+                result.append(mid)
+        return result
 
-def make_session_reject(session_id: str, reason: str) -> ProtocolMessage:
-    return ProtocolMessage(
-        type=MessageType.SESSION_REJECT,
-        payload={"accepted": False, "reason": reason},
-        session_id=session_id,
-    )
-
-
-def make_session_accept(session_id: str) -> ProtocolMessage:
-    return ProtocolMessage(type=MessageType.SESSION_ACCEPT, payload={"accepted": True}, session_id=session_id)
+    async def _broadcast_peer_list(self) -> None:
+        peers = self._get_authenticated_peers()
+        msg = make_peer_list_update(peers)
+        for pid, peer in list(self._peers.items()):
+            if peer.machine_id and peer.authenticated:
+                await self._send(peer, msg)

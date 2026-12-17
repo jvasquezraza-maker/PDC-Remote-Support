@@ -11,7 +11,7 @@ import customtkinter as ctk
 from pdc_remote_support.audit.auditor import AuditLogger
 from pdc_remote_support.config import get_config, set_config, APP_NAME, APP_VERSION, AUTHOR
 from pdc_remote_support.engine.input import RemoteInputController
-from pdc_remote_support.engine.session import SessionManager, SessionStatus
+from pdc_remote_support.engine.session import SessionManager
 from pdc_remote_support.indicator import SessionIndicator
 from pdc_remote_support.network.client import RemoteSupportClient
 from pdc_remote_support.network.protocol import (
@@ -31,14 +31,15 @@ class MainWindow(ctk.CTk):
         self.geometry("1100x700")
         ctk.set_appearance_mode(get_config("theme", "dark"))
 
-        self.machine_id = None
+        self.machine_id: Optional[str] = None
         self._client: Optional[RemoteSupportClient] = None
         self._session_manager = SessionManager()
         self._input_controller = RemoteInputController()
         self._indicator = SessionIndicator()
         self._audit = AuditLogger(enabled=get_config("audit_enabled", True))
         self._viewers: dict[str, SessionViewer] = {}
-        self._peers: dict[str, str] = {}
+        self._peers: dict[str, str] = {}  # machine_id -> display label widget
+        self._peer_labels: dict[str, ctk.CTkLabel] = {}
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
         self._theme = get_config("theme", "dark")
@@ -50,6 +51,7 @@ class MainWindow(ctk.CTk):
         self.grid_rowconfigure(0, weight=1)
         self.grid_columnconfigure(1, weight=1)
 
+        # Sidebar
         sidebar = ctk.CTkFrame(self, width=260, corner_radius=0)
         sidebar.grid(row=0, column=0, sticky="nsew")
         sidebar.grid_propagate(False)
@@ -62,7 +64,7 @@ class MainWindow(ctk.CTk):
         self.btn_conn.pack(pady=6, padx=20, fill="x")
 
         ctk.CTkLabel(sidebar, text="Equipos disponibles", font=ctk.CTkFont(size=13, weight="bold")).pack(pady=(20, 6), padx=20, anchor="w")
-        self.list_peers = ctk.CTkScrollableFrame(sidebar, height=260)
+        self.list_peers = ctk.CTkScrollableFrame(sidebar, height=220)
         self.list_peers.pack(padx=20, pady=6, fill="both", expand=True)
 
         self.btn_req = ctk.CTkButton(sidebar, text="Solicitar sesión", command=self._request_selected, state="disabled")
@@ -71,8 +73,10 @@ class MainWindow(ctk.CTk):
         self.btn_theme = ctk.CTkButton(sidebar, text="Cambiar tema", command=self._toggle_theme, width=120)
         self.btn_theme.pack(pady=(20, 6), padx=20)
 
-        ctk.CTkLabel(sidebar, text=f"ID: {self.machine_id or '…'[:8]}…", font=ctk.CTkFont(size=10), text_color="gray").pack(side="bottom", pady=(0, 12))
+        self.lbl_id = ctk.CTkLabel(sidebar, text="ID: …", font=ctk.CTkFont(size=10), text_color="gray")
+        self.lbl_id.pack(side="bottom", pady=(0, 12))
 
+        # Contenido principal
         main = ctk.CTkTabview(self)
         main.grid(row=0, column=1, sticky="nsew", padx=8, pady=8)
 
@@ -105,6 +109,9 @@ class MainWindow(ctk.CTk):
         ctk.CTkLabel(parent, text="Consola de administración IT", font=ctk.CTkFont(size=16, weight="bold")).pack(pady=20)
         ctk.CTkLabel(parent, text="Gestionar equipos y sesiones de la organización", text_color="gray").pack()
 
+    # ------------------------------------------------------------------
+    # Red
+    # ------------------------------------------------------------------
     def _init_network(self):
         self._thread = threading.Thread(target=self._run_event_loop, daemon=True)
         self._thread.start()
@@ -121,7 +128,7 @@ class MainWindow(ctk.CTk):
             on_connect=self._on_connected,
             on_disconnect=self._on_disconnected,
         )
-        fut = asyncio.run_coroutine_threadsafe(self._client.connect(), self._loop)
+        asyncio.run_coroutine_threadsafe(self._client.connect(), self._loop)
         self._loop.run_forever()
 
     def _on_connected(self):
@@ -131,6 +138,8 @@ class MainWindow(ctk.CTk):
     def _on_disconnected(self):
         self.after(0, lambda: self.status_label.configure(text="Desconectado", text_color="#ef4444"))
         self.after(0, lambda: self.btn_conn.configure(text="Conectar al servidor"))
+        self.after(0, lambda: self.btn_req.configure(state="disabled"))
+        self.after(0, self._clear_peers)
 
     def _toggle_connection(self):
         if self._client and self._client._connected:
@@ -148,16 +157,26 @@ class MainWindow(ctk.CTk):
             return
         asyncio.run_coroutine_threadsafe(self._client.disconnect(), self._loop)
 
+    # ------------------------------------------------------------------
+    # Manejo de mensajes del servidor
+    # ------------------------------------------------------------------
     def _on_network_message(self, msg: ProtocolMessage):
         self.after(0, lambda: self._handle_message_ui(msg))
 
     def _handle_message_ui(self, msg: ProtocolMessage):
         if msg.type == MessageType.HELLO_ACK:
             self.machine_id = msg.payload.get("machine_id", "")
-            server_key = msg.payload.get("server_public_key", "")
+            peers = msg.payload.get("peers", [])
+            self.after(0, lambda: self._update_peer_id(self.machine_id))
+            self.after(0, lambda: self._set_peers(peers))
+            # Autenticar con token basado en machine_id
             token = f"auth:{self.machine_id}"
             if self._client:
                 asyncio.run_coroutine_threadsafe(self._client.authenticate(token), self._loop)
+
+        elif msg.type == MessageType.PEER_LIST_UPDATE:
+            peers = msg.payload.get("peers", [])
+            self.after(0, lambda: self._set_peers(peers))
 
         elif msg.type == MessageType.AUTH_RESPONSE:
             ok = msg.payload.get("success", False)
@@ -165,6 +184,8 @@ class MainWindow(ctk.CTk):
                 text="Autenticado" if ok else "Auth fallido",
                 text_color="#22c55e" if ok else "#ef4444"
             ))
+            if ok:
+                self.after(0, lambda: self.btn_req.configure(state="normal"))
 
         elif msg.type == MessageType.SESSION_REQUEST:
             sid = msg.session_id or msg.payload.get("session_id", "")
@@ -178,23 +199,94 @@ class MainWindow(ctk.CTk):
         elif msg.type == MessageType.SESSION_REJECT:
             sid = msg.session_id or msg.payload.get("session_id", "")
             reason = msg.payload.get("reason", "Rechazado")
-            self.after(0, lambda: self.status_label.configure(text=f"Rechazado: {reason}", text_color="#ef4444"))
+            self.after(0, lambda: self.status_label.configure(text=f"Sesión rechazada: {reason}", text_color="#ef4444"))
 
         elif msg.type == MessageType.ERROR:
             self.after(0, lambda: self.status_label.configure(text=msg.payload.get("error", "Error"), text_color="#ef4444"))
 
+    # ------------------------------------------------------------------
+    # Peers
+    # ------------------------------------------------------------------
+    def _update_peer_id(self, machine_id: str):
+        if machine_id:
+            self.lbl_id.configure(text=f"ID: {machine_id[:8]}…")
+
+    def _set_peers(self, peers: list):
+        """Actualiza la lista de equipos disponibles."""
+        for widget in self.list_peers.winfo_children():
+            widget.destroy()
+        self._peer_labels.clear()
+
+        current_id = self.machine_id or ""
+        for pid in peers:
+            if pid == current_id:
+                continue
+            display = pid[:8] + "…"
+            lbl = ctk.CTkLabel(self.list_peers, text=display, text_color="#94a3b8", cursor="hand2")
+            lbl.pack(anchor="w", padx=8, pady=3)
+            lbl.bind("<Button-1>", lambda e, p=pid: self._select_peer(p))
+            self._peer_labels[pid] = lbl
+
+        if self._peer_labels:
+            self.btn_req.configure(state="normal")
+        else:
+            self.btn_req.configure(state="disabled")
+
+    def _clear_peers(self):
+        for widget in self.list_peers.winfo_children():
+            widget.destroy()
+        self._peer_labels.clear()
+        self.btn_req.configure(state="disabled")
+
+    def _select_peer(self, peer_id: str):
+        """Selecciona un equipo de la lista para solicitar sesión."""
+        # Resaltar el seleccionado
+        for pid, lbl in self._peer_labels.items():
+            if pid == peer_id:
+                lbl.configure(text_color="#38bdf8")
+                self._selected_peer = peer_id
+            else:
+                lbl.configure(text_color="#94a3b8")
+        self.btn_req.configure(state="normal")
+        self.after(0, lambda: self.status_label.configure(text=f"Seleccionado: {peer_id[:8]}…", text_color="#38bdf8"))
+
+    def _request_selected(self):
+        """Solicita sesión remota al equipo seleccionado."""
+        peer_id = getattr(self, "_selected_peer", None)
+        if not peer_id:
+            # Si no hay selección explícita, usar el primer peer disponible
+            if self._peer_labels:
+                peer_id = next(iter(self._peer_labels))
+            else:
+                self.after(0, lambda: self.status_label.configure(text="No hay equipos disponibles", text_color="#ef4444"))
+                return
+
+        if not self._client or not self._client._connected:
+            self.after(0, lambda: self.status_label.configure(text="No conectado al servidor", text_color="#ef4444"))
+            return
+
+        self.after(0, lambda: self.status_label.configure(text=f"Solicitando sesión a {peer_id[:8]}…", text_color="#38bdf8"))
+        asyncio.run_coroutine_threadsafe(
+            self._client.request_session(peer_id), self._loop
+        )
+
+    # ------------------------------------------------------------------
+    # Sesiones
+    # ------------------------------------------------------------------
     def _show_session_dialog(self, session_id: str, requester: str):
         dlg = ctk.CTkToplevel(self)
         dlg.title("Solicitud de sesión remota")
-        dlg.geometry("400x180")
+        dlg.geometry("420x200")
         dlg.transient(self)
         dlg.grab_set()
+        dlg.resizable(False, False)
 
-        ctk.CTkLabel(dlg, text=f"{requester} solicita control remoto", font=ctk.CTkFont(size=14, weight="bold")).pack(pady=(20, 8))
-        ctk.CTkLabel(dlg, text="¿Aceptas la conexión?").pack(pady=4)
+        ctk.CTkLabel(dlg, text="Solicitud de conexión remota", font=ctk.CTkFont(size=15, weight="bold")).pack(pady=(20, 8))
+        ctk.CTkLabel(dlg, text=f"{requester} solicita control remoto de este equipo.", wraplength=360).pack(pady=4)
+        ctk.CTkLabel(dlg, text="¿Aceptas la conexión?", wraplength=360).pack(pady=4)
 
         btns = ctk.CTkFrame(dlg, fg_color="transparent")
-        btns.pack(pady=16)
+        btns.pack(pady=20)
 
         def accept():
             self._accept_session(session_id)
@@ -204,20 +296,26 @@ class MainWindow(ctk.CTk):
             self._reject_session(session_id)
             dlg.destroy()
 
-        ctk.CTkButton(btns, text="Aceptar", command=accept, fg_color="#22c55e", hover_color="#16a34a").pack(side="left", padx=8)
-        ctk.CTkButton(btns, text="Rechazar", command=reject, fg_color="#ef4444", hover_color="#dc2626").pack(side="left", padx=8)
+        ctk.CTkButton(btns, text="Aceptar", command=accept, fg_color="#22c55e", hover_color="#16a34a", width=100).pack(side="left", padx=10)
+        ctk.CTkButton(btns, text="Rechazar", command=reject, fg_color="#ef4444", hover_color="#dc2626", width=100).pack(side="left", padx=10)
 
     def _accept_session(self, session_id: str):
+        """Acepta la sesión y notifica al servidor (autorización explícita)."""
         self._session_manager.start_session(session_id)
         self._indicator.show()
         self._input_controller.enable()
         self._add_active_session(session_id)
         self.after(0, lambda: self.status_label.configure(text="Sesión aceptada", text_color="#22c55e"))
+        # Notificar al servidor para que informe al solicitante
+        if self._client:
+            asyncio.run_coroutine_threadsafe(self._client.accept_session(session_id), self._loop)
 
     def _reject_session(self, session_id: str):
+        """Rechaza la sesión y notifica al servidor."""
+        self.after(0, lambda: self.status_label.configure(text="Sesión rechazada", text_color="#ef4444"))
         if self._client:
             asyncio.run_coroutine_threadsafe(
-                self._client.send_input_event(session_id, "session_reject", {"reason": "Usuario rechazó"}), self._loop
+                self._client.reject_session(session_id, reason="Usuario rechazó la conexión"), self._loop
             )
 
     def _start_viewer(self, session_id: str):
@@ -247,6 +345,7 @@ class MainWindow(ctk.CTk):
             except Exception:
                 pass
         self._refresh_active_list()
+        self.after(0, lambda: self.status_label.configure(text="Sesión finalizada", text_color="#94a3b8"))
 
     def _add_active_session(self, session_id: str):
         self._refresh_active_list()

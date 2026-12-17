@@ -1,3 +1,3 @@
 @echo off
 cd /d "%~dp0"
-start "" python server_entry.py
+start "" .venv\Scripts\python.exe server_entry.py

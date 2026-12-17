@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Callable, Optional
 
-from pdc_remote_support.crypto import generate_rsa_keypair, rsa_encrypt
+from pdc_remote_support.crypto import generate_rsa_keypair, rsa_encrypt, deserialize_public_key
 from pdc_remote_support.identity import get_or_create_machine_id
 from pdc_remote_support.network.protocol import (
     MessageType,
@@ -13,6 +13,8 @@ from pdc_remote_support.network.protocol import (
     make_auth_request,
     make_hello,
     make_input_event,
+    make_session_accept,
+    make_session_reject,
     make_session_request,
 )
 
@@ -79,11 +81,23 @@ class RemoteSupportClient:
             await self._writer.drain()
 
     async def authenticate(self, token: str) -> None:
-        encrypted = rsa_encrypt(self._server_public_key, token.encode("utf-8")) if self._server_public_key else b""
+        public_key_obj = None
+        if self._server_public_key:
+            try:
+                public_key_obj = deserialize_public_key(self._server_public_key.encode("utf-8"))
+            except Exception:
+                public_key_obj = None
+        encrypted = rsa_encrypt(public_key_obj, token.encode("utf-8")) if public_key_obj else b""
         await self._send(make_auth_request(self.machine_id, encrypted.hex()))
 
     async def request_session(self, target_id: str) -> None:
         await self._send(make_session_request(target_id, self.machine_id))
+
+    async def accept_session(self, session_id: str) -> None:
+        await self._send(make_session_accept(session_id))
+
+    async def reject_session(self, session_id: str, reason: str = "Usuario rechazó") -> None:
+        await self._send(make_session_reject(session_id, reason))
 
     async def send_input_event(self, session_id: str, event_type: str, data: dict) -> None:
         await self._send(make_input_event(session_id, event_type, data))

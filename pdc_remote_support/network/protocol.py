@@ -26,6 +26,7 @@ class MessageType(IntEnum):
     FILE_CHUNK = 15
     DISCONNECT = 16
     ERROR = 17
+    PEER_LIST_UPDATE = 18
 
 
 @dataclass
@@ -68,6 +69,20 @@ def make_auth_request(machine_id: str, token: str) -> ProtocolMessage:
     return ProtocolMessage(type=MessageType.AUTH_REQUEST, payload={"machine_id": machine_id, "token": token})
 
 
+def make_auth_response(success: bool, message: str, machine_id: str = "") -> ProtocolMessage:
+    return ProtocolMessage(
+        type=MessageType.AUTH_RESPONSE,
+        payload={"success": success, "message": message, "machine_id": machine_id},
+    )
+
+
+def make_hello_ack(machine_id: str, server_public_key: str, peers: list = None) -> ProtocolMessage:
+    return ProtocolMessage(
+        type=MessageType.HELLO_ACK,
+        payload={"machine_id": machine_id, "server_public_key": server_public_key, "peers": peers or []},
+    )
+
+
 def make_session_request(target_id: str, requester_id: str) -> ProtocolMessage:
     return ProtocolMessage(
         type=MessageType.SESSION_REQUEST,
@@ -98,3 +113,7 @@ def make_input_event(session_id: str, event_type: str, data: Dict[str, Any]) -> 
 
 def make_error(message: str) -> ProtocolMessage:
     return ProtocolMessage(type=MessageType.ERROR, payload={"error": message})
+
+
+def make_peer_list_update(peers: list) -> ProtocolMessage:
+    return ProtocolMessage(type=MessageType.PEER_LIST_UPDATE, payload={"peers": peers})

@@ -14,21 +14,29 @@ def main() -> int:
     port = int(get_config("server_port", 8443))
     print(f"{APP_NAME} v{APP_VERSION} - Servidor de autenticación y conexiones")
     print(f"Escuchando en {host}:{port}")
-    server = RemoteSupportServer(host=host, port=port)
-    try:
-        asyncio.run(server.start())
-        # Mantener corriendo
-        import signal
-        loop = asyncio.get_event_loop()
+
+    async def run_server():
+        server = RemoteSupportServer(host=host, port=port)
+        await server.start()
         stop = asyncio.Event()
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            loop.add_signal_handler(sig, stop.set)
-        loop.run_until_complete(stop.wait())
+        try:
+            import signal
+            loop = asyncio.get_event_loop()
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                try:
+                    loop.add_signal_handler(sig, stop.set)
+                except (NotImplementedError, OSError):
+                    pass
+        except Exception:
+            pass
+        await stop.wait()
+        await server.stop()
+
+    try:
+        asyncio.run(run_server())
     except KeyboardInterrupt:
         pass
-    finally:
-        asyncio.run(server.stop())
-        print("Servidor detenido")
+    print("Servidor detenido")
     return 0
 
 
